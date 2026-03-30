@@ -53,6 +53,9 @@ gptpush() {
   fi
 
   local status_output diff_output context prompt raw_output commit_message
+  local current_branch suggested_branch base_branch_name branch_suffix branch_reply
+  local branch_prompt branch_raw_output
+  current_branch="$(git branch --show-current)" || return 1
   status_output="$(git status --short)"
   diff_output="$(git diff --cached --stat --no-color; printf '\n---\n'; git diff --cached --unified=3 --no-color)"
   context="$(STATUS_OUTPUT="$status_output" DIFF_OUTPUT="$diff_output" python3 - <<'PY'
@@ -64,6 +67,82 @@ text = f"Git status --short:\n{status}\n\nStaged diff:\n{diff}"
 print(text[:120000])
 PY
 )"
+
+  if [[ "$current_branch" == "main" || "$current_branch" == "master" ]]; then
+    branch_prompt="$(cat <<EOF
+You name git branches.
+
+Based on the staged changes below, respond with exactly one branch name.
+Rules:
+- output exactly one line and nothing else
+- lowercase only
+- use the form type/short-description
+- valid types: build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test
+- use hyphens, not spaces or underscores
+- keep it concise and descriptive
+- do not use main or master
+
+$context
+EOF
+    )"
+
+    branch_raw_output="$(opencode run --dir "$PWD" -m "${OPENCODE_BRANCH_MODEL:-github-copilot/gpt-5-mini}" "$branch_prompt" 2>/dev/null)"
+    suggested_branch="$(RAW_OUTPUT="$branch_raw_output" python3 - <<'PY'
+import os
+import re
+import sys
+
+text = os.environ.get("RAW_OUTPUT", "")
+text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+lines = [line.strip() for line in text.splitlines() if line.strip()]
+
+if not lines:
+    sys.exit(1)
+
+name = lines[-1]
+name = re.sub(r"^(branch name|branch):\s*", "", name, flags=re.IGNORECASE)
+name = name.strip("`'\"").strip().lower()
+name = re.sub(r"[^a-z0-9/._-]+", "-", name)
+name = re.sub(r"/+", "/", name)
+name = re.sub(r"-+", "-", name)
+name = name.strip("/.-")
+
+if "/" not in name:
+    name = f"chore/{name or 'update'}"
+
+name = name[:120].rstrip("/-")
+
+if not name or name in {"main", "master"}:
+    sys.exit(1)
+
+print(name)
+PY
+    )" || {
+      print -u2 "Failed to generate a branch name with opencode"
+      return 1
+    }
+
+    base_branch_name="$suggested_branch"
+    branch_suffix=2
+
+    while git show-ref --verify --quiet "refs/heads/$suggested_branch" || [[ -n "$(git branch --remotes --list "*/$suggested_branch")" ]]; do
+      suggested_branch="${base_branch_name}-${branch_suffix}"
+      ((branch_suffix++))
+    done
+
+    printf "You're on %s. Switch to branch '%s'? [Y/n] " "$current_branch" "$suggested_branch"
+    read -r branch_reply
+
+    case "${branch_reply:l}" in
+      ""|y|yes)
+        if [[ "$dry_run" == "yes" ]]; then
+          print "Dry run: would switch to new branch '$suggested_branch'"
+        else
+          git checkout -b "$suggested_branch" || return 1
+        fi
+        ;;
+    esac
+  fi
 
   prompt="$(cat <<EOF
 You write git commit messages.
