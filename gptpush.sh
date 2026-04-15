@@ -221,6 +221,8 @@ PY
   fi
 
   local pr_url=""
+  local pr_task_number=""
+  local pr_title=""
 
   if command -v gh >/dev/null 2>&1; then
     pr_url="$(gh pr view --json url --jq .url 2>/dev/null)"
@@ -251,6 +253,21 @@ PY
       return 1
     }
 
-    gh pr create --fill || return 1
+    printf "Issue number for PR title suffix (blank for none): "
+    read -r pr_task_number
+
+    pr_task_number="${pr_task_number#\#}"
+
+    if [[ -n "$pr_task_number" && ! "$pr_task_number" =~ '^[0-9]+$' ]]; then
+      print -u2 "Issue number must be blank or numeric"
+      return 1
+    fi
+
+    if [[ -n "$pr_task_number" ]]; then
+      pr_title="$commit_message (#$pr_task_number)"
+      gh pr create --fill --title "$pr_title" || return 1
+    else
+      gh pr create --fill || return 1
+    fi
   fi
 }
